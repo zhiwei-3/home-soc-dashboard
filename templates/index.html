@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Lightweight self-hosted Home SOC dashboard for local LAN device inventory, host sockets, and security alerts." />
+  <title>Home SOC Dashboard</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232ecc87' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Home SOC</h1>
+        <p class="brand-meta">
+          Subnet <code>{{ subnet_cidr }}</code> · Gateway <code>{{ gateway_ip }}</code> · Localhost UI
+        </p>
+      </div>
+      <div class="topbar-controls">
+        <div class="poll-status" id="pollStatus">
+          <span class="poll-dot" id="pollDot"></span>
+          <span id="pollLabel">Connecting…</span>
+        </div>
+        <button type="button" class="btn" id="previewDigestBtn">Digest</button>
+        <button type="button" class="btn" id="togglePollBtn">Pause</button>
+        <button type="button" class="btn" id="refreshNowBtn">Refresh</button>
+      </div>
+    </header>
+
+    <!-- Top Row: KPI Cards -->
+    <section class="kpi-grid" aria-label="Key Security Metrics">
+      <article class="kpi-card">
+        <div class="kpi-label">Online Devices</div>
+        <div class="kpi-value-row">
+          <div class="kpi-value" id="kpiOnlineDevices">0</div>
+        </div>
+        <div class="kpi-sub" id="kpiDevicesSub">0 total · 0 trusted</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Active Outbound Sockets</div>
+        <div class="kpi-value-row">
+          <div class="kpi-value" id="kpiOutboundSockets">0</div>
+        </div>
+        <div class="kpi-sub">Established remote host connections</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Open Alerts (24h)</div>
+        <div class="kpi-value-row">
+          <div class="kpi-value" id="kpiOpenAlerts">0</div>
+        </div>
+        <div class="kpi-sub" id="kpiAlertsSub">0 high · 0 med · 0 low</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Max Risk Score</div>
+        <div class="kpi-value-row">
+          <div class="kpi-value" id="kpiRiskScore">0</div>
+          <span class="risk-label risk-clear" id="kpiRiskBadge">Clear</span>
+        </div>
+        <div class="kpi-sub">Peak unacknowledged severity (0–100)</div>
+      </article>
+    </section>
+
+    <!-- Middle Row: Charts -->
+    <section class="charts-grid" aria-label="Telemetry Charts">
+      <article class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Activity Timeline</h2>
+          </div>
+          <span class="panel-subtitle">Last 12 hours · host sockets &amp; alerts</span>
+        </div>
+        <div class="panel-body">
+          <div class="chart-container" id="timelineContainer">
+            <canvas id="timelineChart" aria-label="Connections and alerts timeline chart"></canvas>
+          </div>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-header">
+          <h2>Alert Severity &amp; Trust</h2>
+          <span class="panel-subtitle">24h open</span>
+        </div>
+        <div class="panel-body">
+          <div class="donut-layout">
+            <div class="donut-canvas-wrap" id="donutContainer">
+              <canvas id="severityChart" aria-label="Open alert severity donut chart"></canvas>
+              <div class="donut-center">
+                <strong id="donutTotal">0</strong>
+                <span>open</span>
+              </div>
+            </div>
+            <div class="donut-legend">
+              <div class="legend-row">
+                <span class="legend-key"><span class="legend-swatch" style="background:#ef5a5a;"></span>High</span>
+                <span class="legend-val" id="legendHigh">0</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-key"><span class="legend-swatch" style="background:#f0a83e;"></span>Medium</span>
+                <span class="legend-val" id="legendMed">0</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-key"><span class="legend-swatch" style="background:#4da3ff;"></span>Low</span>
+                <span class="legend-val" id="legendLow">0</span>
+              </div>
+              <div class="legend-divider"></div>
+              <div class="legend-row">
+                <span class="legend-key"><span class="legend-swatch" style="background:#2ecc87;"></span>Trusted devices</span>
+                <span class="legend-val" id="legendTrusted">0</span>
+              </div>
+              <div class="legend-row">
+                <span class="legend-key"><span class="legend-swatch" style="background:#6c798c;"></span>Untrusted</span>
+                <span class="legend-val" id="legendUntrusted">0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Bottom Row: Devices & Alerts -->
+    <section class="tables-grid" aria-label="Devices and Security Alerts">
+      <article class="panel">
+        <div class="panel-header">
+          <h2>Connected LAN Devices</h2>
+          <span class="panel-subtitle" id="deviceCountLabel">0 devices</span>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>MAC Address</th>
+                <th>Last Seen</th>
+                <th style="text-align:right;">Trust</th>
+              </tr>
+            </thead>
+            <tbody id="devicesTableBody">
+              <tr><td colspan="4" class="empty-state">Loading LAN devices…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-header">
+          <h2>Recent Alerts</h2>
+          <div class="segmented" role="group" aria-label="Filter alerts">
+            <button type="button" id="filterOpenBtn" class="active">Open</button>
+            <button type="button" id="filterAllBtn">All</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Severity</th>
+                <th>Rule &amp; Details</th>
+                <th>Time</th>
+                <th style="text-align:right;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="alertsTableBody">
+              <tr><td colspan="4" class="empty-state">Loading alerts…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- Live Host Socket Feed -->
+    <section class="panel" aria-label="Live Host Socket Feed">
+      <div class="panel-header">
+        <h2>Recent Host Sockets</h2>
+        <span class="panel-subtitle" id="socketsCountLabel">Latest 50 snapshots</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Process</th>
+              <th>PID</th>
+              <th>Local Port</th>
+              <th>Remote Endpoint</th>
+              <th>Status</th>
+              <th>Captured</th>
+            </tr>
+          </thead>
+          <tbody id="socketsTableBody">
+            <tr><td colspan="6" class="empty-state">Loading host sockets…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Optional Router Syslog Feed -->
+    <section class="panel panel-spaced" aria-label="Router Syslog Events">
+      <div class="panel-header">
+        <h2>Router Syslog Events</h2>
+        <span class="panel-subtitle" id="syslogCountLabel">UDP 514 · optional</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Source / App</th>
+              <th>Message</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="syslogTableBody">
+            <tr><td colspan="4" class="empty-state">No syslog events received yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="digest-dialog" id="digestDialog" aria-labelledby="digestDialogTitle">
+    <div class="panel-header">
+      <h2 id="digestDialogTitle">Daily Digest Preview (24h)</h2>
+      <span class="panel-subtitle">Telegram summary</span>
+    </div>
+    <pre class="digest-pre" id="digestPreviewText">Loading digest…</pre>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="copyDigestBtn">Copy</button>
+      <button type="button" class="btn" id="closeDigestBtn">Close</button>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const POLL_MS = {{ poll_interval_ms | tojson }};
+      let pollingActive = true;
+      let pollTimer = null;
+      let alertFilter = "open"; // "open" | "all"
+      let timelineChart = null;
+      let severityChart = null;
+      let toastTimer = null;
+
+      const el = (id) => document.getElementById(id);
+
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatRelativeTime(isoStr) {
+        if (!isoStr) return "—";
+        const dt = new Date(isoStr);
+        if (Number.isNaN(dt.getTime())) return isoStr;
+        const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+        if (diffSec < 60) return `${diffSec}s ago`;
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `${diffMin}m ago`;
+        const diffHr = Math.floor(diffMin / 60);
+        if (diffHr < 24) return `${diffHr}h ago`;
+        return dt.toLocaleDateString();
+      }
+
+      function formatClock(isoStr) {
+        if (!isoStr) return "—";
+        const dt = new Date(isoStr);
+        if (Number.isNaN(dt.getTime())) return isoStr;
+        return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      }
+
+      function showToast(msg) {
+        const toast = el("toast");
+        toast.textContent = msg;
+        toast.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+      }
+
+      function updateRiskBadge(score) {
+        const badge = el("kpiRiskBadge");
+        badge.className = "risk-label";
+        if (score >= 80) {
+          badge.classList.add("risk-high");
+          badge.textContent = "High";
+        } else if (score >= 45) {
+          badge.classList.add("risk-med");
+          badge.textContent = "Elevated";
+        } else if (score > 0) {
+          badge.classList.add("risk-low");
+          badge.textContent = "Low";
+        } else {
+          badge.classList.add("risk-clear");
+          badge.textContent = "Clear";
+        }
+      }
+
+      function renderTimelineChart(timeline) {
+        if (typeof Chart === "undefined") {
+          el("timelineContainer").innerHTML =
+            '<div class="chart-fallback">Chart.js unavailable (offline). Timeline API data is still updating.</div>';
+          return;
+        }
+        const ctx = el("timelineChart").getContext("2d");
+        if (!timelineChart) {
+          timelineChart = new Chart(ctx, {
+            type: "bar",
+            data: {
+              labels: timeline.labels,
+              datasets: [
+                {
+                  type: "bar",
+                  label: "Socket Snapshots",
+                  data: timeline.connections,
+                  backgroundColor: "rgba(77, 163, 255, 0.35)",
+                  borderColor: "rgba(77, 163, 255, 0.8)",
+                  borderWidth: 1,
+                  borderRadius: 4,
+                  yAxisID: "y",
+                },
+                {
+                  type: "line",
+                  label: "Alerts",
+                  data: timeline.alerts,
+                  borderColor: "#ef5a5a",
+                  backgroundColor: "rgba(239, 90, 90, 0.16)",
+                  borderWidth: 2,
+                  pointRadius: 3,
+                  pointHoverRadius: 5,
+                  tension: 0,
+                  yAxisID: "y1",
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              interaction: { mode: "index", intersect: false },
+              plugins: {
+                legend: {
+                  labels: { color: "#9aa7b8", font: { size: 11.5 }, boxWidth: 10 },
+                },
+              },
+              scales: {
+                x: {
+                  grid: { color: "rgba(148,163,184,0.06)" },
+                  ticks: { color: "#6c798c", font: { family: "JetBrains Mono", size: 10.5 } },
+                },
+                y: {
+                  beginAtZero: true,
+                  position: "left",
+                  grid: { color: "rgba(148,163,184,0.08)" },
+                  ticks: { color: "#6c798c", font: { family: "JetBrains Mono", size: 10.5 } },
+                },
+                y1: {
+                  beginAtZero: true,
+                  position: "right",
+                  grid: { drawOnChartArea: false },
+                  ticks: {
+                    color: "#ef5a5a",
+                    stepSize: 1,
+                    precision: 0,
+                    font: { family: "JetBrains Mono", size: 10.5 },
+                  },
+                },
+              },
+            },
+          });
+        } else {
+          timelineChart.data.labels = timeline.labels;
+          timelineChart.data.datasets[0].data = timeline.connections;
+          timelineChart.data.datasets[1].data = timeline.alerts;
+          timelineChart.update("none");
+        }
+      }
+
+      function renderSeverityChart(counts) {
+        const high = counts.HIGH || 0;
+        const med = counts.MED || 0;
+        const low = counts.LOW || 0;
+        const total = high + med + low;
+        el("donutTotal").textContent = String(total);
+        el("legendHigh").textContent = String(high);
+        el("legendMed").textContent = String(med);
+        el("legendLow").textContent = String(low);
+
+        if (typeof Chart === "undefined") {
+          return;
+        }
+        const ctx = el("severityChart").getContext("2d");
+        const data = total === 0 ? [1] : [high, med, low];
+        const colors = total === 0 ? ["rgba(148,163,184,0.18)"] : ["#ef5a5a", "#f0a83e", "#4da3ff"];
+        const labels = total === 0 ? ["No open alerts"] : ["High", "Medium", "Low"];
+
+        if (!severityChart) {
+          severityChart = new Chart(ctx, {
+            type: "doughnut",
+            data: {
+              labels,
+              datasets: [{ data, backgroundColor: colors, borderWidth: 0, hoverOffset: 3 }],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              cutout: "72%",
+              plugins: { legend: { display: false } },
+            },
+          });
+        } else {
+          severityChart.data.labels = labels;
+          severityChart.data.datasets[0].data = data;
+          severityChart.data.datasets[0].backgroundColor = colors;
+          severityChart.update("none");
+        }
+      }
+
+      function renderDevices(devices) {
+        el("deviceCountLabel").textContent = `${devices.length} device${devices.length === 1 ? "" : "s"}`;
+        const body = el("devicesTableBody");
+        if (!devices.length) {
+          body.innerHTML = '<tr><td colspan="4" class="empty-state">No LAN devices discovered yet. Run collector.py with ARP enabled.</td></tr>';
+          return;
+        }
+        body.innerHTML = devices
+          .map((d) => {
+            const title = d.hostname ? escapeHtml(d.hostname) : escapeHtml(d.ip || "Unknown host");
+            const sub = d.hostname
+              ? `${escapeHtml(d.ip || "—")}${d.vendor ? " · " + escapeHtml(d.vendor) : ""}`
+              : escapeHtml(d.vendor || (d.online ? "Online" : "Offline"));
+            const trustBtn = d.trusted
+              ? `<button type="button" class="btn btn-sm btn-untrust" data-action="trust" data-mac="${escapeHtml(d.mac)}">Trusted ✓</button>`
+              : `<button type="button" class="btn btn-sm btn-trust" data-action="trust" data-mac="${escapeHtml(d.mac)}">Trust</button>`;
+            return `
+              <tr>
+                <td>
+                  <div class="cell-primary"><span class="status-dot ${d.online ? "online" : ""}"></span>${title}</div>
+                  <div class="cell-secondary">${sub}</div>
+                </td>
+                <td class="mono nowrap">${escapeHtml(d.mac)}</td>
+                <td class="mono nowrap" title="${escapeHtml(d.last_seen)}">${formatRelativeTime(d.last_seen)}</td>
+                <td style="text-align:right;">${trustBtn}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+
+      function renderAlerts(alerts) {
+        const body = el("alertsTableBody");
+        if (!alerts.length) {
+          const msg =
+            alertFilter === "open"
+              ? "No unacknowledged alerts right now."
+              : "No alerts recorded yet.";
+          body.innerHTML = `<tr><td colspan="4" class="empty-state">${msg}</td></tr>`;
+          return;
+        }
+        body.innerHTML = alerts
+          .map((a) => {
+            const sev = String(a.severity || "LOW").toUpperCase();
+            const badgeClass =
+              sev === "HIGH" ? "badge-high" : sev === "MED" ? "badge-med" : "badge-low";
+            const ackCell = a.acknowledged
+              ? '<span class="badge badge-muted">Ack</span>'
+              : `<button type="button" class="btn btn-sm btn-ack" data-action="ack" data-id="${a.id}">Acknowledge</button>`;
+            return `
+              <tr>
+                <td><span class="badge ${badgeClass}">${escapeHtml(sev)}</span></td>
+                <td>
+                  <div class="cell-primary">${escapeHtml(a.rule_name)}${a.src_ip ? ` <span class="mono" style="color:var(--text-muted);font-weight:400;">(${escapeHtml(a.src_ip)})</span>` : ""}</div>
+                  <div class="cell-secondary">${escapeHtml(a.details)}</div>
+                </td>
+                <td class="mono nowrap" title="${escapeHtml(a.timestamp)}">${formatRelativeTime(a.timestamp)}</td>
+                <td style="text-align:right;">${ackCell}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+
+      function renderSockets(connections) {
+        el("socketsCountLabel").textContent = `Latest ${connections.length} snapshot${connections.length === 1 ? "" : "s"}`;
+        const body = el("socketsTableBody");
+        if (!connections.length) {
+          body.innerHTML = '<tr><td colspan="6" class="empty-state">No host socket snapshots yet.</td></tr>';
+          return;
+        }
+        body.innerHTML = connections
+          .map((c) => {
+            const remote = c.remote_ip
+              ? `${escapeHtml(c.remote_ip)}:${escapeHtml(c.remote_port ?? "")}`
+              : "—";
+            const statusUpper = String(c.status || "").toUpperCase();
+            const statusClass =
+              statusUpper === "ESTABLISHED"
+                ? "badge-ok"
+                : statusUpper === "LISTEN"
+                ? "badge-low"
+                : "badge-muted";
+            return `
+              <tr>
+                <td class="cell-primary">${escapeHtml(c.process_name)}</td>
+                <td class="mono">${escapeHtml(c.pid ?? "—")}</td>
+                <td class="mono">${escapeHtml(c.local_port ?? "—")}</td>
+                <td class="mono nowrap">${remote}</td>
+                <td><span class="badge ${statusClass}">${escapeHtml(statusUpper || "N/A")}</span></td>
+                <td class="mono nowrap" title="${escapeHtml(c.timestamp)}">${formatClock(c.timestamp)}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+
+      function renderSyslog(events) {
+        el("syslogCountLabel").textContent = events.length
+          ? `Latest ${events.length} event${events.length === 1 ? "" : "s"}`
+          : "UDP 514 · optional";
+        const body = el("syslogTableBody");
+        if (!events.length) {
+          body.innerHTML =
+            '<tr><td colspan="4" class="empty-state">No router syslog events yet. Run collector.py --enable-syslog or syslog_listener.py to ingest UDP 514 logs.</td></tr>';
+          return;
+        }
+        body.innerHTML = events
+          .map((e) => {
+            const sev = String(e.severity || "LOW").toUpperCase();
+            const badgeClass =
+              sev === "HIGH" ? "badge-high" : sev === "MED" ? "badge-med" : "badge-low";
+            const source = escapeHtml(e.hostname || e.src_ip || "router");
+            const app = e.app_name ? escapeHtml(e.app_name) : escapeHtml(e.src_ip || "");
+            return `
+              <tr>
+                <td><span class="badge ${badgeClass}">${escapeHtml(sev)}</span></td>
+                <td>
+                  <div class="cell-primary">${source}</div>
+                  <div class="cell-secondary mono">${app}</div>
+                </td>
+                <td class="mono">${escapeHtml(e.message)}</td>
+                <td class="mono nowrap" title="${escapeHtml(e.timestamp)}">${formatRelativeTime(e.timestamp)}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+
+      async function refreshDashboard() {
+        const alertQuery = alertFilter === "open" ? "/api/alerts?acknowledged=0" : "/api/alerts";
+        try {
+          const [summaryRes, devicesRes, alertsRes, socketsRes, syslogRes] = await Promise.all([
+            fetch("/api/summary"),
+            fetch("/api/devices"),
+            fetch(alertQuery),
+            fetch("/api/connections/recent?limit=50"),
+            fetch("/api/syslog?limit=25"),
+          ]);
+          if (
+            !summaryRes.ok ||
+            !devicesRes.ok ||
+            !alertsRes.ok ||
+            !socketsRes.ok ||
+            !syslogRes.ok
+          ) {
+            throw new Error("API returned non-OK status");
+          }
+          const [summary, devicesData, alertsData, socketsData, syslogData] = await Promise.all([
+            summaryRes.json(),
+            devicesRes.json(),
+            alertsRes.json(),
+            socketsRes.json(),
+            syslogRes.json(),
+          ]);
+
+          el("kpiOnlineDevices").textContent = String(summary.online_devices);
+          el("kpiDevicesSub").textContent = `${summary.total_devices} total · ${summary.trusted_devices} trusted`;
+          el("kpiOutboundSockets").textContent = String(summary.active_outbound_sockets);
+          el("kpiOpenAlerts").textContent = String(summary.open_alerts_24h);
+          const sc = summary.severity_counts || { HIGH: 0, MED: 0, LOW: 0 };
+          el("kpiAlertsSub").textContent = `${sc.HIGH} high · ${sc.MED} med · ${sc.LOW} low`;
+          el("kpiRiskScore").textContent = String(summary.max_risk_score);
+          updateRiskBadge(summary.max_risk_score);
+
+          el("legendTrusted").textContent = String(summary.trusted_devices);
+          el("legendUntrusted").textContent = String(summary.untrusted_devices);
+
+          renderTimelineChart(summary.timeline || { labels: [], connections: [], alerts: [] });
+          renderSeverityChart(sc);
+          renderDevices(devicesData.devices || []);
+          renderAlerts(alertsData.alerts || []);
+          renderSockets(socketsData.connections || []);
+          renderSyslog(syslogData.events || []);
+
+          el("pollDot").className = pollingActive ? "poll-dot" : "poll-dot paused";
+          el("pollLabel").textContent = pollingActive
+            ? `Updated ${formatClock(summary.generated_at)}`
+            : `Paused · ${formatClock(summary.generated_at)}`;
+        } catch (err) {
+          el("pollDot").className = "poll-dot error";
+          el("pollLabel").textContent = "API error";
+        }
+      }
+
+      // Event delegation for Trust & Acknowledge buttons
+      el("devicesTableBody").addEventListener("click", async (event) => {
+        const btn = event.target.closest("button[data-action='trust']");
+        if (!btn) return;
+        const mac = btn.getAttribute("data-mac");
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/devices/${encodeURIComponent(mac)}/trust`, {
+            method: "POST",
+          });
+          if (!res.ok) throw new Error("Trust toggle failed");
+          const data = await res.json();
+          showToast(
+            data.device.trusted
+              ? `Trusted ${mac} (added to allowlist)`
+              : `Removed trust for ${mac}`
+          );
+          await refreshDashboard();
+        } catch {
+          showToast("Could not update device trust state.");
+          btn.disabled = false;
+        }
+      });
+
+      el("alertsTableBody").addEventListener("click", async (event) => {
+        const btn = event.target.closest("button[data-action='ack']");
+        if (!btn) return;
+        const id = btn.getAttribute("data-id");
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/alerts/${encodeURIComponent(id)}/ack`, {
+            method: "POST",
+          });
+          if (!res.ok) throw new Error("Ack failed");
+          showToast(`Acknowledged alert #${id}`);
+          await refreshDashboard();
+        } catch {
+          showToast("Could not acknowledge alert.");
+          btn.disabled = false;
+        }
+      });
+
+      el("filterOpenBtn").addEventListener("click", () => {
+        alertFilter = "open";
+        el("filterOpenBtn").classList.add("active");
+        el("filterAllBtn").classList.remove("active");
+        refreshDashboard();
+      });
+
+      el("filterAllBtn").addEventListener("click", () => {
+        alertFilter = "all";
+        el("filterAllBtn").classList.add("active");
+        el("filterOpenBtn").classList.remove("active");
+        refreshDashboard();
+      });
+
+      el("refreshNowBtn").addEventListener("click", refreshDashboard);
+
+      el("previewDigestBtn").addEventListener("click", async () => {
+        const dialog = el("digestDialog");
+        const pre = el("digestPreviewText");
+        pre.textContent = "Loading digest…";
+        if (typeof dialog.showModal === "function") {
+          dialog.showModal();
+        }
+        try {
+          const res = await fetch("/api/digest?hours=24");
+          if (!res.ok) throw new Error("Digest request failed");
+          const data = await res.json();
+          pre.textContent = data.text || "No digest data available.";
+        } catch {
+          pre.textContent = "Could not load digest preview.";
+        }
+      });
+
+      el("closeDigestBtn").addEventListener("click", () => {
+        const dialog = el("digestDialog");
+        if (typeof dialog.close === "function") {
+          dialog.close();
+        }
+      });
+
+      el("copyDigestBtn").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(el("digestPreviewText").textContent);
+          showToast("Digest copied to clipboard");
+        } catch {
+          showToast("Could not copy digest text");
+        }
+      });
+
+      el("togglePollBtn").addEventListener("click", () => {
+        pollingActive = !pollingActive;
+        el("togglePollBtn").textContent = pollingActive ? "Pause" : "Resume";
+        if (pollingActive) {
+          schedulePolling();
+          refreshDashboard();
+        } else {
+          clearInterval(pollTimer);
+          el("pollDot").className = "poll-dot paused";
+          el("pollLabel").textContent = "Polling paused";
+        }
+      });
+
+      function schedulePolling() {
+        clearInterval(pollTimer);
+        pollTimer = setInterval(() => {
+          if (pollingActive && !document.hidden) {
+            refreshDashboard();
+          }
+        }, POLL_MS);
+      }
+
+      document.addEventListener("DOMContentLoaded", () => {
+        refreshDashboard();
+        schedulePolling();
+      });
+    })();
+  </script>
+</body>
+</html>
