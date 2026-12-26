@@ -142,6 +142,23 @@ class TestPhase4Upgrades(unittest.TestCase):
         self.assertEqual(dig_resp.status_code, 200)
         self.assertIn("Daily Digest", dig_resp.get_json()["text"])
 
+    def test_default_upgrades_and_env_bootstrap(self) -> None:
+        import config
+        import run
+
+        self.assertTrue(config.SYSLOG_ENABLED)
+        self.assertTrue(config.DIGEST_ENABLED)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / ".env.example").write_text("SOC_PORT=5000\n", encoding="utf-8")
+            self.assertTrue(run.ensure_env_file(base))
+            self.assertEqual((base / ".env").read_text(encoding="utf-8"), "SOC_PORT=5000\n")
+            # Does not overwrite an existing .env
+            (base / ".env").write_text("SOC_PORT=9999\n", encoding="utf-8")
+            self.assertFalse(run.ensure_env_file(base))
+            self.assertEqual((base / ".env").read_text(encoding="utf-8"), "SOC_PORT=9999\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,8 +62,8 @@ FLASK_HOST = "127.0.0.1"
 FLASK_PORT = int(os.getenv("SOC_PORT", "5000"))
 DASHBOARD_POLL_MS = 5000
 
-# Phase 4: Optional Syslog listener (UDP 514 for router logs)
-SYSLOG_ENABLED = os.getenv("SOC_SYSLOG_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+# Phase 4: Router Syslog listener (enabled by default; UDP 514)
+SYSLOG_ENABLED = os.getenv("SOC_SYSLOG_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
 SYSLOG_HOST = os.getenv("SOC_SYSLOG_HOST", "0.0.0.0").strip()
 SYSLOG_PORT = int(os.getenv("SOC_SYSLOG_PORT", "514"))
 SYSLOG_ALERT_ON_HIGH = os.getenv("SOC_SYSLOG_ALERT_ON_HIGH", "1").strip().lower() in {
@@ -72,6 +72,6 @@ SYSLOG_ALERT_ON_HIGH = os.getenv("SOC_SYSLOG_ALERT_ON_HIGH", "1").strip().lower(
     "yes",
 }
 
-# Phase 4: Optional daily Telegram digest (UTC hour 0-23)
-DIGEST_ENABLED = os.getenv("SOC_DIGEST_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+# Phase 4: Daily Telegram digest (enabled by default; UTC hour 0-23)
+DIGEST_ENABLED = os.getenv("SOC_DIGEST_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
 DIGEST_HOUR_UTC = int(os.getenv("SOC_DIGEST_HOUR_UTC", "8"))

@@ -2,55 +2,69 @@
 
 A low-RAM, self-hosted Security Operations Center dashboard built with **Python + SQLite (WAL mode) + Flask + Scapy + psutil + Telegram**.
 
+## Quick Start (One Command, No Flags)
+
+**Prerequisite on Windows:** Install **Npcap** (free for personal use; enable *WinPcap API-compatible Mode* if needed).
+
+- **Windows (Command Prompt / Explorer):** Double-click **`start.bat`** (right-click → *Run as administrator* for full ARP, PID, and UDP 514 Syslog visibility).
+- **Windows (PowerShell):**
+  ```powershell
+  .\start.ps1
+  ```
+- **Linux / macOS:**
+  ```bash
+  ./start.sh
+  ```
+
+On first launch, the launcher automatically:
+1. Creates `.venv` and installs `requirements.txt`
+2. Copies `.env.example` to `.env` (edit anytime for subnet, gateway, or Telegram credentials)
+3. Initializes `soc.db` in WAL mode
+4. Starts **both** the collector and the Flask dashboard with **all upgrades enabled by default** — no `--` flags needed:
+   - Offline OUI MAC-vendor lookup (`oui_db.json`)
+   - Router Syslog listener (UDP `514`, logs cleanly if unprivileged)
+   - Daily Telegram digest (`08:00 UTC`, skips sending until Telegram credentials are set)
+
+Open **`http://127.0.0.1:5000`** in your browser. Press **`Ctrl+C`** to stop both processes cleanly.
+
+If you already have `.venv` active, you can simply run:
+```bash
+python run.py
+```
+
+## Configuration (`.env`)
+
+All settings live in `.env` (auto-created from `.env.example` on first run):
+- `SOC_SUBNET_CIDR` / `SOC_GATEWAY_IP` — Your local network range and router IP
+- `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` — Optional phone push alerts & daily digest
+- `SOC_SYSLOG_ENABLED=1` / `SOC_SYSLOG_PORT=514` — Router Syslog listener (`1514` if unprivileged)
+- `SOC_DIGEST_ENABLED=1` / `SOC_DIGEST_HOUR_UTC=8` — Daily Telegram summary schedule
+
 ## Project Layout
 
 ```text
 home_soc/
-├── config.py           # Subnet CIDR, gateway IP, intervals, thresholds, Telegram, Syslog & Digest
-├── db.py               # SQLite WAL schema, allowlist & syslog helpers, 7-day retention cleanup
+├── run.py              # Single-command launcher (starts collector + dashboard together)
+├── start.bat           # Windows one-click setup & run
+├── start.ps1           # Windows PowerShell setup & run
+├── start.sh            # Linux / macOS setup & run
+├── config.py           # Settings loaded from .env (all Phase 4 upgrades ON by default)
+├── db.py               # SQLite WAL schema, allowlist & syslog helpers, 7-day retention
 ├── oui_db.json         # Lightweight offline OUI prefix -> vendor lookup table
 ├── oui.py              # Offline MAC vendor lookup & randomized-MAC detection
 ├── rules.py            # 5 detection rules & risk-scoring engine
 ├── alerter.py          # Telegram Bot sender with per-(rule, src_ip) cooldown suppression
-├── syslog_listener.py  # Optional UDP port 514 Syslog receiver for router logs
-├── digest.py           # Optional daily Telegram digest summary generator
-├── collector.py        # Background process: ARP sweep + host sockets + rules (+ optional syslog/digest)
+├── syslog_listener.py  # UDP port 514 Syslog receiver for router logs
+├── digest.py           # Daily Telegram digest summary generator
+├── collector.py        # Background telemetry collector (ARP + sockets + rules + syslog + digest)
 ├── app.py              # Flask server & JSON API (bound to 127.0.0.1:5000)
-├── seed_demo.py        # Optional helper to generate realistic demo data for previewing
-├── requirements.txt    # Python dependencies
-├── .env.example        # Template for local environment variables
+├── seed_demo.py        # Optional helper to generate demo data for UI previewing
 ├── static/styles.css   # Dark-mode stylesheet (vanilla CSS)
 ├── templates/index.html
-└── tests/
-    ├── test_phase1.py
-    ├── test_phase2.py
-    ├── test_phase3.py
-    └── test_phase4.py
+└── tests/              # Unit tests for Phases 1–4
 ```
 
-## Windows Setup
-
-1. **Install Npcap** (free for personal use; enable *WinPcap API-compatible Mode* if needed).
-2. **Create `.venv` and install dependencies:**
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   ```
-3. **Configure environment (optional):**
-   Copy `.env.example` to `.env` and set your subnet (`SOC_SUBNET_CIDR`), router IP (`SOC_GATEWAY_IP`), and optional `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
-4. **Run the two processes in separate terminals (inside `.venv`):**
-   - Terminal 1 (run as **Administrator** for full packet & PID visibility):
-     ```powershell
-     python collector.py
-     ```
-   - Terminal 2:
-     ```powershell
-     python app.py
-     ```
-5. Open `http://127.0.0.1:5000` in your browser.
-
-## Detection Rules Implemented
+## Detection Rules
 
 | Rule | Severity | Trigger |
 | :--- | :--- | :--- |
@@ -59,43 +73,10 @@ home_soc/
 | `PORT_SCAN_BURST` | `HIGH` | Single remote IP hits >15 distinct local ports within 10s |
 | `RARE_OUTBOUND_PROC` | `MED` | Never-seen process connects publicly on a port outside `80`, `443`, `53` |
 | `SENSITIVE_LISTEN` | `MED` | Process opens a wildcard listener on `0.0.0.0` or `::` |
-| `ROUTER_SYSLOG` | `HIGH`/`MED` | Optional escalation when high-severity or security-keyword router syslog arrives |
+| `ROUTER_SYSLOG` | `HIGH`/`MED` | Escalates high-severity or security-keyword router syslog messages |
 
-## Phase 4 Optional Upgrades
+## Testing
 
-- **Offline OUI MAC-Vendor Lookup:** `oui.py` automatically resolves vendors from `oui_db.json` during ARP sweeps and flags locally-administered randomized MAC addresses without any internet calls.
-- **Router Syslog Listener (UDP 514):**
-  ```powershell
-  # Standalone (use --port 1514 if unprivileged)
-  python syslog_listener.py --port 514
-  # Or embedded inside collector.py
-  python collector.py --enable-syslog
-  ```
-  Allow UDP port `514` through Windows Defender Firewall for your router's LAN IP only.
-- **Daily Telegram Digest:**
-  ```powershell
-  # Preview without sending
-  python digest.py --dry-run
-  # Send past-24h summary (schedule via Windows Task Scheduler or cron)
-  python digest.py
-  ```
-  Or set `SOC_DIGEST_ENABLED=1` and `SOC_DIGEST_HOUR_UTC=8` in `.env` to send automatically from `collector.py`.
-
-## Testing & Demo Mode
-
-Run all unit tests across Phases 1–4:
 ```bash
 python -m unittest discover -s tests -p "test_phase*.py" -v
 ```
-
-Preview the dashboard with realistic sample data without affecting `soc.db`:
-```bash
-python seed_demo.py --db demo_soc.db
-python app.py --db demo_soc.db --port 5000
-```
-
-Collector utility flags:
-- `--once` — execute one telemetry cycle and exit
-- `--skip-arp` — host socket polling only (no raw socket privileges required)
-- `--resolve-names` — best-effort reverse DNS lookup for discovered LAN IPs
-- `--enable-syslog` — run the UDP Syslog listener thread alongside telemetry collection
