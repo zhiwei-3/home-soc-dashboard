@@ -99,6 +99,47 @@ class TestPhase1Foundation(unittest.TestCase):
         count = collector.persist_socket_results(self.db_path, snapshots)
         self.assertEqual(count, len(snapshots))
 
+    def test_arp_cache_parsers_and_mac_validation(self) -> None:
+        proc_sample = (
+            "IP address       HW type     Flags       HW address            Mask     Device\n"
+            "192.168.0.1      0x1         0x2         5a:c3:3c:28:67:08     *        eth0\n"
+            "192.168.0.99     0x1         0x0         00:00:00:00:00:00     *        eth0\n"
+            "224.0.0.22       0x1         0x2         01:00:5e:00:00:16     *        eth0\n"
+            "192.168.0.255    0x1         0x2         ff:ff:ff:ff:ff:ff     *        eth0\n"
+        )
+        self.assertEqual(
+            collector.parse_proc_net_arp(proc_sample),
+            [("192.168.0.1", "5a:c3:3c:28:67:08")],
+        )
+
+        win_arp = (
+            "Interface: 192.168.0.15 --- 0x8\n"
+            "  Internet Address      Physical Address      Type\n"
+            "  192.168.0.1           c4-e9-84-12-aa-01     dynamic\n"
+            "  192.168.0.255         ff-ff-ff-ff-ff-ff     static\n"
+            "  224.0.0.22            01-00-5e-00-00-16     static\n"
+        )
+        self.assertEqual(
+            collector.parse_arp_command_output(win_arp),
+            [("192.168.0.1", "c4:e9:84:12:aa:01")],
+        )
+
+        mac_arp = "? (192.168.0.2) at a8:66:7f:4c:21:1 on en0 ifscope [ethernet]\n"
+        self.assertEqual(
+            collector.parse_arp_command_output(mac_arp),
+            [("192.168.0.2", "a8:66:7f:4c:21:01")],
+        )
+
+    def test_allowlist_case_insensitive_dedup(self) -> None:
+        with db.get_connection(self.db_path) as conn:
+            db.add_allowlist_entry(conn, "process", "Chrome.exe", "first")
+            db.add_allowlist_entry(conn, "process", "chrome.exe", "updated")
+            entries = db.get_allowlist(conn)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["value"], "chrome.exe")
+            self.assertEqual(entries[0]["note"], "updated")
+            self.assertTrue(db.is_allowlisted(conn, "process", "CHROME.EXE"))
+
 
 if __name__ == "__main__":
     unittest.main()

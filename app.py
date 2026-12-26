@@ -181,10 +181,12 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.route("/api/devices/<path:mac>/trust", methods=["POST"])
     def api_toggle_device_trust(mac: str) -> Any:
+        now = datetime.now(timezone.utc)
         with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
             updated = db.toggle_device_trust(conn, mac)
         if updated is None:
             return jsonify({"error": "Device not found"}), 404
+        updated["online"] = _is_online(updated.get("last_seen"), now, config.ONLINE_WINDOW_SECONDS)
         updated["trusted"] = bool(updated.get("trusted"))
         return jsonify({"device": updated})
 

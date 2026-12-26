@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import signal
 import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -49,52 +52,156 @@ def resolve_hostname(ip: str) -> str:
         return ""
 
 
+def _is_valid_unicast_mac(mac: str) -> bool:
+    """Return True if mac is a valid non-zero, non-broadcast, non-multicast MAC."""
+    norm = db.normalize_mac(mac)
+    parts = norm.split(":")
+    if len(parts) != 6:
+        return False
+    if norm in {"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}:
+        return False
+    try:
+        first_octet = int(parts[0], 16)
+        if any(not (0 <= int(p, 16) <= 255) for p in parts):
+            return False
+    except ValueError:
+        return False
+    return (first_octet & 0x01) == 0
+
+
+def parse_proc_net_arp(text: str) -> list[tuple[str, str]]:
+    """Parse Linux /proc/net/arp content into (ip, mac) tuples."""
+    entries: list[tuple[str, str]] = []
+    lines = text.splitlines()
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        ip, _hw_type, flags, mac = parts[0], parts[1], parts[2], parts[3]
+        if flags == "0x0":
+            continue
+        norm_mac = db.normalize_mac(mac)
+        if _is_valid_unicast_mac(norm_mac):
+            entries.append((ip, norm_mac))
+    return entries
+
+
+def parse_arp_command_output(text: str) -> list[tuple[str, str]]:
+    """Parse `arp -a` output from Windows, macOS, or Linux into (ip, mac) tuples."""
+    entries: list[tuple[str, str]] = []
+    # Windows:  192.168.1.1    c4-e9-84-12-aa-01   dynamic
+    # macOS/Unix: ? (192.168.1.1) at c4:e9:84:12:aa:1 on en0 ...
+    pattern = re.compile(
+        r"(?:\()?(\d{1,3}(?:\.\d{1,3}){3})(?:\))?\s+(?:at\s+)?([0-9a-fA-F]{1,2}(?:[:-][0-9a-fA-F]{1,2}){5})"
+    )
+    for line in text.splitlines():
+        match = pattern.search(line)
+        if not match:
+            continue
+        ip, raw_mac = match.group(1), match.group(2)
+        norm_mac = db.normalize_mac(raw_mac)
+        if _is_valid_unicast_mac(norm_mac):
+            entries.append((ip, norm_mac))
+    return entries
+
+
+def read_arp_cache(resolve_names: bool = False) -> list[dict[str, str]]:
+    """Read online LAN neighbors from the OS ARP table (works without Npcap/Admin)."""
+    raw_pairs: list[tuple[str, str]] = []
+
+    proc_arp = Path("/proc/net/arp")
+    if proc_arp.is_file():
+        try:
+            raw_pairs = parse_proc_net_arp(proc_arp.read_text(encoding="utf-8"))
+        except OSError:
+            raw_pairs = []
+
+    if not raw_pairs:
+        try:
+            output = subprocess.check_output(
+                ["arp", "-a"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            )
+            raw_pairs = parse_arp_command_output(output)
+        except (OSError, subprocess.SubprocessError):
+            raw_pairs = []
+
+    seen_at = db.utc_now_iso()
+    deduped: dict[str, dict[str, str]] = {}
+    for ip, mac in raw_pairs:
+        if mac in deduped:
+            continue
+        deduped[mac] = {
+            "mac": mac,
+            "ip": ip,
+            "hostname": resolve_hostname(ip) if resolve_names else "",
+            "vendor": oui.lookup_vendor(mac),
+            "seen_at": seen_at,
+        }
+    return list(deduped.values())
+
+
 def discover_devices_arp(
     subnet_cidr: str | None = None,
     timeout: float | None = None,
     resolve_names: bool = False,
 ) -> list[dict[str, str]]:
-    """Run an active ARP broadcast sweep across the local subnet via Scapy."""
+    """Run an active Scapy ARP sweep, falling back to the OS ARP cache when needed."""
     cidr = subnet_cidr or config.SUBNET_CIDR
     wait = config.ARP_TIMEOUT if timeout is None else timeout
 
+    discovered: list[dict[str, str]] = []
+    scapy_failed = False
+
     try:
         from scapy.all import ARP, Ether, conf, srp  # type: ignore
+
+        conf.verb = 0
+        packet = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=cidr)
+        srp_kwargs: dict[str, Any] = {"timeout": wait, "verbose": False}
+        if config.NETWORK_INTERFACE and subnet_cidr is None:
+            srp_kwargs["iface"] = config.NETWORK_INTERFACE
+
+        answered, _unanswered = srp(packet, **srp_kwargs)
+        seen_at = db.utc_now_iso()
+        seen_macs: set[str] = set()
+        for _sent, received in answered:
+            ip = str(received.psrc)
+            mac = db.normalize_mac(str(received.hwsrc))
+            if not _is_valid_unicast_mac(mac) or mac in seen_macs:
+                continue
+            seen_macs.add(mac)
+            discovered.append(
+                {
+                    "mac": mac,
+                    "ip": ip,
+                    "hostname": resolve_hostname(ip) if resolve_names else "",
+                    "vendor": oui.lookup_vendor(mac),
+                    "seen_at": seen_at,
+                }
+            )
     except ImportError as exc:
-        logger.warning("Scapy is not installed (%s). Skipping ARP sweep.", exc)
-        return []
-
-    conf.verb = 0
-    packet = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=cidr)
-
-    try:
-        answered, _unanswered = srp(packet, timeout=wait, verbose=False)
+        scapy_failed = True
+        logger.warning("Scapy is not installed (%s). Using OS ARP cache fallback.", exc)
     except PermissionError:
+        scapy_failed = True
         logger.warning(
             "ARP sweep requires elevated privileges (Administrator + Npcap on Windows, "
-            "or sudo/CAP_NET_RAW on Linux). Continuing with host socket polling only."
+            "or sudo/CAP_NET_RAW on Linux). Using OS ARP cache fallback."
         )
-        return []
     except (OSError, RuntimeError) as exc:
-        logger.warning("ARP sweep failed on %s: %s", cidr, exc)
-        return []
+        scapy_failed = True
+        logger.warning("ARP sweep failed on %s: %s. Using OS ARP cache fallback.", cidr, exc)
 
-    discovered: list[dict[str, str]] = []
-    seen_at = db.utc_now_iso()
-    for _sent, received in answered:
-        ip = str(received.psrc)
-        mac = db.normalize_mac(str(received.hwsrc))
-        hostname = resolve_hostname(ip) if resolve_names else ""
-        vendor = oui.lookup_vendor(mac)
-        discovered.append(
-            {
-                "mac": mac,
-                "ip": ip,
-                "hostname": hostname,
-                "vendor": vendor,
-                "seen_at": seen_at,
-            }
-        )
+    if not discovered:
+        cached = read_arp_cache(resolve_names=resolve_names)
+        if cached:
+            source = "OS ARP cache" if scapy_failed else "OS ARP cache (sweep returned 0)"
+            logger.info("Discovered %d device(s) via %s.", len(cached), source)
+            return cached
+
     logger.info("ARP sweep on %s discovered %d device(s).", cidr, len(discovered))
     return discovered
 

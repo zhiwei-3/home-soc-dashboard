@@ -167,26 +167,34 @@ class RuleEngine:
             status = str(snap.get("status") or "").upper()
 
             # Rule: PORT_SCAN_BURST (HIGH)
-            if remote_ip and local_port is not None and status in {"SYN_RECV", "ESTABLISHED", "TIME_WAIT", "CLOSE_WAIT"}:
-                if not ipaddress.ip_address(remote_ip).is_loopback if _is_valid_ip(remote_ip) else False:
-                    bucket = self._scan_hits.setdefault(remote_ip, deque())
-                    bucket.append((ts, int(local_port)))
-                    while bucket and bucket[0][0] < cutoff:
-                        bucket.popleft()
-                    distinct_ports = {p for _, p in bucket}
-                    if len(distinct_ports) > self.port_scan_threshold:
-                        events.append(
-                            AlertEvent(
-                                rule_name="PORT_SCAN_BURST",
-                                severity="HIGH",
-                                src_ip=remote_ip,
-                                details=(
-                                    f"Host {remote_ip} hit {len(distinct_ports)} distinct local ports "
-                                    f"within {self.port_scan_window}s."
-                                ),
-                            )
+            # Focus on inbound SYN_RECV or non-ephemeral local ports so normal outbound
+            # browser connections to 443 across many ephemeral ports don't false-positive.
+            if (
+                remote_ip
+                and local_port is not None
+                and status in {"SYN_RECV", "ESTABLISHED", "TIME_WAIT", "CLOSE_WAIT"}
+                and (status == "SYN_RECV" or int(local_port) < 32768)
+                and _is_valid_ip(remote_ip)
+                and not ipaddress.ip_address(remote_ip).is_loopback
+            ):
+                bucket = self._scan_hits.setdefault(remote_ip, deque())
+                bucket.append((ts, int(local_port)))
+                while bucket and bucket[0][0] < cutoff:
+                    bucket.popleft()
+                distinct_ports = {p for _, p in bucket}
+                if len(distinct_ports) > self.port_scan_threshold:
+                    events.append(
+                        AlertEvent(
+                            rule_name="PORT_SCAN_BURST",
+                            severity="HIGH",
+                            src_ip=remote_ip,
+                            details=(
+                                f"Host {remote_ip} hit {len(distinct_ports)} distinct local ports "
+                                f"within {self.port_scan_window}s."
+                            ),
                         )
-                        bucket.clear()
+                    )
+                    bucket.clear()
 
             # Rule: RARE_OUTBOUND_PROC (MED)
             if (

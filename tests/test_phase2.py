@@ -110,6 +110,24 @@ class TestPhase2Detection(unittest.TestCase):
 
     def test_port_scan_burst(self) -> None:
         with db.get_connection(self.db_path) as conn:
+            # Outbound browser connections across 16+ ephemeral local ports should NOT alert
+            outbound_ephemeral = [
+                {
+                    "process_name": "chrome.exe",
+                    "local_ip": "192.168.1.50",
+                    "local_port": 51000 + i,
+                    "remote_ip": "142.250.190.46",
+                    "remote_port": 443,
+                    "status": "ESTABLISHED",
+                }
+                for i in range(18)
+            ]
+            fp_events = self.engine.evaluate_sockets(
+                conn, outbound_ephemeral, known_processes={"chrome.exe"}, now_mono=40.0
+            )
+            self.assertEqual(fp_events, [])
+
+            # Inbound SYN_RECV scan across 16 distinct local ports MUST alert
             snaps = [
                 {
                     "process_name": "svchost.exe",

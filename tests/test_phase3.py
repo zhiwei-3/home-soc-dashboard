@@ -54,7 +54,9 @@ class TestPhase3DashboardAPI(unittest.TestCase):
         target_mac = "d4:3d:7e:88:c1:90"
         t1 = self.client.post(f"/api/devices/{target_mac}/trust")
         self.assertEqual(t1.status_code, 200)
-        self.assertTrue(t1.get_json()["device"]["trusted"])
+        dev1 = t1.get_json()["device"]
+        self.assertTrue(dev1["trusted"])
+        self.assertIn("online", dev1)
 
         with db.get_connection(self.db_path) as conn:
             self.assertTrue(db.is_allowlisted(conn, "mac", target_mac))

@@ -213,7 +213,7 @@ def add_allowlist_entry(
     conn: sqlite3.Connection, entry_type: str, value: str, note: str = ""
 ) -> None:
     """Add or update an entry in the allowlist table."""
-    val = normalize_mac(value) if entry_type == "mac" else value.strip()
+    val = normalize_mac(value) if entry_type == "mac" else value.strip().lower()
     conn.execute(
         """
         INSERT INTO allowlist (entry_type, value, note)
