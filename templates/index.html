@@ -496,7 +496,8 @@
           })
           .join("");
 
-        if (selectedDeviceMac && el("deviceDialog").open) {
+        const dialog = el("deviceDialog");
+        if (selectedDeviceMac && dialog && dialog.open) {
           const updated = devicesByMac.get(selectedDeviceMac);
           if (updated) {
             populateDeviceDialog(updated);
@@ -706,7 +707,8 @@
             }
           } catch (renderErr) {
             console.error(`Render error for ${task.key}:`, renderErr);
-            errors.push(`${task.key} render`);
+            const msg = renderErr && renderErr.message ? `: ${renderErr.message}` : "";
+            errors.push(`${task.key} render${msg}`);
           }
         });
 
