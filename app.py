@@ -122,7 +122,7 @@ def create_app(db_path: str | None = None) -> Flask:
         cutoff_24h = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
         recent_socket_cutoff = (now - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             devices = db.list_devices(conn)
             online_devices = sum(
                 1 for d in devices if _is_online(d.get("last_seen"), now, config.ONLINE_WINDOW_SECONDS)
@@ -192,7 +192,7 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.route("/api/devices", methods=["GET"])
     def api_devices() -> Any:
         now = datetime.now(timezone.utc)
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             devices = db.list_devices(conn)
         for dev in devices:
             _enrich_device(dev, now)
@@ -221,7 +221,7 @@ def create_app(db_path: str | None = None) -> Flask:
         if ack_param in {"0", "1"}:
             ack_filter = int(ack_param)
 
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             alerts = db.list_alerts(conn, limit=limit, acknowledged=ack_filter)
         for alert in alerts:
             alert["acknowledged"] = bool(alert.get("acknowledged"))
@@ -243,13 +243,13 @@ def create_app(db_path: str | None = None) -> Flask:
             limit = max(1, min(200, int(limit_raw)))
         except ValueError:
             limit = 50
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             connections = db.list_recent_connections(conn, limit=limit)
         return jsonify({"connections": connections})
 
     @app.route("/api/allowlist", methods=["GET"])
     def api_allowlist() -> Any:
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             entries = db.get_allowlist(conn)
         return jsonify({"allowlist": entries})
 
@@ -260,7 +260,7 @@ def create_app(db_path: str | None = None) -> Flask:
             limit = max(1, min(200, int(limit_raw)))
         except ValueError:
             limit = 50
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             events = db.list_syslog_events(conn, limit=limit)
         return jsonify({"events": events})
 
@@ -273,7 +273,7 @@ def create_app(db_path: str | None = None) -> Flask:
             hours = max(1, min(168, int(hours_raw)))
         except ValueError:
             hours = 24
-        with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
+        with db.get_connection(app.config["SOC_DB_PATH"], read_only=True) as conn:
             data = build_digest_data(conn, hours=hours)
         return jsonify({"digest": data, "text": format_digest_message(data)})
 

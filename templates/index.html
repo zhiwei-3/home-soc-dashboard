@@ -648,59 +648,79 @@
           .join("");
       }
 
+      async function fetchJson(url) {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) {
+          throw new Error(`${url} (${res.status})`);
+        }
+        return res.json();
+      }
+
       async function refreshDashboard() {
         const alertQuery = alertFilter === "open" ? "/api/alerts?acknowledged=0" : "/api/alerts";
-        try {
-          const [summaryRes, devicesRes, alertsRes, socketsRes, syslogRes] = await Promise.all([
-            fetch("/api/summary"),
-            fetch("/api/devices"),
-            fetch(alertQuery),
-            fetch("/api/connections/recent?limit=50"),
-            fetch("/api/syslog?limit=25"),
-          ]);
-          if (
-            !summaryRes.ok ||
-            !devicesRes.ok ||
-            !alertsRes.ok ||
-            !socketsRes.ok ||
-            !syslogRes.ok
-          ) {
-            throw new Error("API returned non-OK status");
+        const tasks = [
+          { key: "summary", url: "/api/summary" },
+          { key: "devices", url: "/api/devices" },
+          { key: "alerts", url: alertQuery },
+          { key: "sockets", url: "/api/connections/recent?limit=50" },
+          { key: "syslog", url: "/api/syslog?limit=25" },
+        ];
+
+        const results = await Promise.allSettled(tasks.map((t) => fetchJson(t.url)));
+        const errors = [];
+        let lastGeneratedAt = null;
+
+        results.forEach((result, idx) => {
+          const task = tasks[idx];
+          if (result.status !== "fulfilled") {
+            console.error("Dashboard API error:", result.reason);
+            errors.push(result.reason?.message || task.url);
+            return;
           }
-          const [summary, devicesData, alertsData, socketsData, syslogData] = await Promise.all([
-            summaryRes.json(),
-            devicesRes.json(),
-            alertsRes.json(),
-            socketsRes.json(),
-            syslogRes.json(),
-          ]);
+          const data = result.value;
+          try {
+            if (task.key === "summary") {
+              lastGeneratedAt = data.generated_at;
+              el("kpiOnlineDevices").textContent = String(data.online_devices);
+              el("kpiDevicesSub").textContent = `${data.total_devices} total · ${data.trusted_devices} trusted`;
+              el("kpiOutboundSockets").textContent = String(data.active_outbound_sockets);
+              el("kpiOpenAlerts").textContent = String(data.open_alerts_24h);
+              const sc = data.severity_counts || { HIGH: 0, MED: 0, LOW: 0 };
+              el("kpiAlertsSub").textContent = `${sc.HIGH} high · ${sc.MED} med · ${sc.LOW} low`;
+              el("kpiRiskScore").textContent = String(data.max_risk_score);
+              updateRiskBadge(data.max_risk_score);
 
-          el("kpiOnlineDevices").textContent = String(summary.online_devices);
-          el("kpiDevicesSub").textContent = `${summary.total_devices} total · ${summary.trusted_devices} trusted`;
-          el("kpiOutboundSockets").textContent = String(summary.active_outbound_sockets);
-          el("kpiOpenAlerts").textContent = String(summary.open_alerts_24h);
-          const sc = summary.severity_counts || { HIGH: 0, MED: 0, LOW: 0 };
-          el("kpiAlertsSub").textContent = `${sc.HIGH} high · ${sc.MED} med · ${sc.LOW} low`;
-          el("kpiRiskScore").textContent = String(summary.max_risk_score);
-          updateRiskBadge(summary.max_risk_score);
+              el("legendTrusted").textContent = String(data.trusted_devices);
+              el("legendUntrusted").textContent = String(data.untrusted_devices);
 
-          el("legendTrusted").textContent = String(summary.trusted_devices);
-          el("legendUntrusted").textContent = String(summary.untrusted_devices);
+              renderTimelineChart(data.timeline || { labels: [], connections: [], alerts: [] });
+              renderSeverityChart(sc);
+            } else if (task.key === "devices") {
+              renderDevices(data.devices || []);
+            } else if (task.key === "alerts") {
+              renderAlerts(data.alerts || []);
+            } else if (task.key === "sockets") {
+              renderSockets(data.connections || []);
+            } else if (task.key === "syslog") {
+              renderSyslog(data.events || []);
+            }
+          } catch (renderErr) {
+            console.error(`Render error for ${task.key}:`, renderErr);
+            errors.push(`${task.key} render`);
+          }
+        });
 
-          renderTimelineChart(summary.timeline || { labels: [], connections: [], alerts: [] });
-          renderSeverityChart(sc);
-          renderDevices(devicesData.devices || []);
-          renderAlerts(alertsData.alerts || []);
-          renderSockets(socketsData.connections || []);
-          renderSyslog(syslogData.events || []);
-
+        if (errors.length === 0) {
           el("pollDot").className = pollingActive ? "poll-dot" : "poll-dot paused";
           el("pollLabel").textContent = pollingActive
-            ? `Updated ${formatClock(summary.generated_at)}`
-            : `Paused · ${formatClock(summary.generated_at)}`;
-        } catch (err) {
+            ? `Updated ${formatClock(lastGeneratedAt || new Date().toISOString())}`
+            : `Paused · ${formatClock(lastGeneratedAt || new Date().toISOString())}`;
+        } else if (errors.length < tasks.length) {
           el("pollDot").className = "poll-dot error";
-          el("pollLabel").textContent = "API error";
+          el("pollLabel").textContent = `Partial error: ${errors[0]}`;
+        } else {
+          el("pollDot").className = "poll-dot error";
+          el("pollLabel").textContent = `API error: ${errors[0]}`;
         }
       }
 

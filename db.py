@@ -85,20 +85,28 @@ def normalize_mac(mac: str) -> str:
 
 
 @contextmanager
-def get_connection(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """Open a WAL-enabled SQLite connection with busy timeout and clean commit/close."""
+def get_connection(
+    db_path: str | None = None,
+    read_only: bool = False,
+) -> Iterator[sqlite3.Connection]:
+    """Open a SQLite connection with busy timeout and clean commit/close.
+
+    WAL mode is configured once in `init_db()` so concurrent read requests never
+    contend on `PRAGMA journal_mode=WAL;` write checks.
+    """
     target = db_path or config.DB_PATH
     Path(target).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target, timeout=10.0)
+    conn = sqlite3.connect(target, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         conn.execute("PRAGMA foreign_keys=ON;")
         yield conn
-        conn.commit()
+        if not read_only and conn.in_transaction:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if conn.in_transaction:
+            conn.rollback()
         raise
     finally:
         conn.close()
@@ -108,6 +116,7 @@ def init_db(db_path: str | None = None) -> str:
     """Initialize soc.db with WAL mode, core tables, and query indexes."""
     target = db_path or config.DB_PATH
     with get_connection(target) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.executescript(SCHEMA_SQL)
     return target
 
