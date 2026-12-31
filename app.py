@@ -14,6 +14,7 @@ from flask import Flask, jsonify, render_template, request
 
 import config
 import db
+import oui
 from rules import calculate_risk_score
 
 
@@ -79,6 +80,25 @@ def _build_timeline(
         "connections": [conn_counts[b.strftime("%Y-%m-%dT%H")] for b in buckets],
         "alerts": [alert_counts[b.strftime("%Y-%m-%dT%H")] for b in buckets],
     }
+
+
+def _enrich_device(dev: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Attach computed display metadata (vendor backfill, gateway, MAC type, device type)."""
+    mac = str(dev.get("mac") or "")
+    ip = str(dev.get("ip") or "")
+    hostname = str(dev.get("hostname") or "")
+    vendor = str(dev.get("vendor") or "") or oui.lookup_vendor(mac)
+    is_gateway = bool(ip and ip == config.GATEWAY_IP)
+    is_rand = oui.is_randomized_mac(mac) if mac else False
+
+    dev["vendor"] = vendor
+    dev["online"] = _is_online(dev.get("last_seen"), now, config.ONLINE_WINDOW_SECONDS)
+    dev["trusted"] = bool(dev.get("trusted"))
+    dev["is_gateway"] = is_gateway
+    dev["is_randomized_mac"] = is_rand
+    dev["mac_type"] = "Randomized" if is_rand else "Factory"
+    dev["device_type"] = oui.infer_device_type(vendor, hostname, is_gateway=is_gateway)
+    return dev
 
 
 def create_app(db_path: str | None = None) -> Flask:
@@ -175,8 +195,7 @@ def create_app(db_path: str | None = None) -> Flask:
         with db.get_connection(app.config["SOC_DB_PATH"]) as conn:
             devices = db.list_devices(conn)
         for dev in devices:
-            dev["online"] = _is_online(dev.get("last_seen"), now, config.ONLINE_WINDOW_SECONDS)
-            dev["trusted"] = bool(dev.get("trusted"))
+            _enrich_device(dev, now)
         return jsonify({"devices": devices})
 
     @app.route("/api/devices/<path:mac>/trust", methods=["POST"])
@@ -186,8 +205,7 @@ def create_app(db_path: str | None = None) -> Flask:
             updated = db.toggle_device_trust(conn, mac)
         if updated is None:
             return jsonify({"error": "Device not found"}), 404
-        updated["online"] = _is_online(updated.get("last_seen"), now, config.ONLINE_WINDOW_SECONDS)
-        updated["trusted"] = bool(updated.get("trusted"))
+        _enrich_device(updated, now)
         return jsonify({"device": updated})
 
     @app.route("/api/alerts", methods=["GET"])

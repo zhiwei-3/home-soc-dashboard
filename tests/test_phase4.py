@@ -39,6 +39,11 @@ class TestPhase4Upgrades(unittest.TestCase):
         self.assertTrue(oui.is_randomized_mac("02:aa:bb:cc:dd:ee"))
         self.assertFalse(oui.is_randomized_mac("c4:e9:84:12:aa:01"))
         self.assertEqual(oui.lookup_vendor("00:fe:ed:11:22:33"), "")
+        self.assertEqual(oui.infer_device_type("TP-Link", "", is_gateway=True), "Router / Gateway")
+        self.assertEqual(oui.infer_device_type("Google", "pixel-phone"), "Mobile / Tablet")
+        self.assertEqual(oui.infer_device_type("Raspberry Pi", "nas-pi"), "Server / NAS")
+        self.assertEqual(oui.infer_device_type("Private / Randomized", ""), "Mobile / Private MAC")
+        self.assertEqual(oui.infer_device_type("Micro-Star (MSI)", ""), "Computer")
 
     def test_syslog_parsing_and_escalation(self) -> None:
         rfc3164 = "<131>Dec 23 02:15:01 gateway firewall[412]: Blocked TCP scan from 185.220.101.12"

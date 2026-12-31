@@ -43,13 +43,57 @@ def _handle_signal(signum: int, _frame: Any) -> None:
     _RUNNING = False
 
 
-def resolve_hostname(ip: str) -> str:
-    """Best-effort reverse DNS lookup without stalling the scan loop."""
+_HOSTNAME_CACHE: dict[str, tuple[float, str]] = {}
+_HOSTNAME_HIT_TTL = 1800.0  # 30 minutes
+_HOSTNAME_MISS_TTL = 600.0  # 10 minutes
+
+
+def _reverse_dns_lookup(ip: str) -> str:
     try:
         hostname, _aliases, _addrs = socket.gethostbyaddr(ip)
-        return hostname
+        return hostname.strip()
     except (socket.herror, socket.gaierror, OSError):
         return ""
+
+
+def _netbios_lookup(ip: str) -> str:
+    """Best-effort NetBIOS name lookup on Windows for LAN PCs without reverse DNS."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        output = subprocess.check_output(
+            ["nbtstat", "-A", ip],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        for line in output.splitlines():
+            match = re.match(r"^\s*([A-Za-z0-9_-]{1,15})\s+<00>\s+UNIQUE", line)
+            if match:
+                return match.group(1).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return ""
+
+
+def resolve_hostname(ip: str, use_cache: bool = True) -> str:
+    """Best-effort cached hostname lookup (reverse DNS, then NetBIOS on Windows)."""
+    if not ip:
+        return ""
+    now = time.monotonic()
+    if use_cache and ip in _HOSTNAME_CACHE:
+        expires_at, cached_name = _HOSTNAME_CACHE[ip]
+        if now < expires_at:
+            return cached_name
+
+    hostname = _reverse_dns_lookup(ip)
+    if not hostname:
+        hostname = _netbios_lookup(ip)
+
+    if use_cache:
+        ttl = _HOSTNAME_HIT_TTL if hostname else _HOSTNAME_MISS_TTL
+        _HOSTNAME_CACHE[ip] = (now + ttl, hostname)
+    return hostname
 
 
 def _is_valid_unicast_mac(mac: str) -> bool:
@@ -105,8 +149,9 @@ def parse_arp_command_output(text: str) -> list[tuple[str, str]]:
     return entries
 
 
-def read_arp_cache(resolve_names: bool = False) -> list[dict[str, str]]:
+def read_arp_cache(resolve_names: bool | None = None) -> list[dict[str, str]]:
     """Read online LAN neighbors from the OS ARP table (works without Npcap/Admin)."""
+    should_resolve = config.RESOLVE_NAMES if resolve_names is None else resolve_names
     raw_pairs: list[tuple[str, str]] = []
 
     proc_arp = Path("/proc/net/arp")
@@ -136,7 +181,7 @@ def read_arp_cache(resolve_names: bool = False) -> list[dict[str, str]]:
         deduped[mac] = {
             "mac": mac,
             "ip": ip,
-            "hostname": resolve_hostname(ip) if resolve_names else "",
+            "hostname": resolve_hostname(ip) if should_resolve else "",
             "vendor": oui.lookup_vendor(mac),
             "seen_at": seen_at,
         }
@@ -146,11 +191,12 @@ def read_arp_cache(resolve_names: bool = False) -> list[dict[str, str]]:
 def discover_devices_arp(
     subnet_cidr: str | None = None,
     timeout: float | None = None,
-    resolve_names: bool = False,
+    resolve_names: bool | None = None,
 ) -> list[dict[str, str]]:
     """Run an active Scapy ARP sweep, falling back to the OS ARP cache when needed."""
     cidr = subnet_cidr or config.SUBNET_CIDR
     wait = config.ARP_TIMEOUT if timeout is None else timeout
+    should_resolve = config.RESOLVE_NAMES if resolve_names is None else resolve_names
 
     discovered: list[dict[str, str]] = []
     scapy_failed = False
@@ -177,7 +223,7 @@ def discover_devices_arp(
                 {
                     "mac": mac,
                     "ip": ip,
-                    "hostname": resolve_hostname(ip) if resolve_names else "",
+                    "hostname": resolve_hostname(ip) if should_resolve else "",
                     "vendor": oui.lookup_vendor(mac),
                     "seen_at": seen_at,
                 }
@@ -196,7 +242,7 @@ def discover_devices_arp(
         logger.warning("ARP sweep failed on %s: %s. Using OS ARP cache fallback.", cidr, exc)
 
     if not discovered:
-        cached = read_arp_cache(resolve_names=resolve_names)
+        cached = read_arp_cache(resolve_names=should_resolve)
         if cached:
             source = "OS ARP cache" if scapy_failed else "OS ARP cache (sweep returned 0)"
             logger.info("Discovered %d device(s) via %s.", len(cached), source)
@@ -422,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
         db_path=args.db,
         once=args.once,
         skip_arp=args.skip_arp,
-        resolve_names=args.resolve_names,
+        resolve_names=True if args.resolve_names else None,
         enable_syslog=True if args.enable_syslog else None,
         syslog_port=args.syslog_port,
     )

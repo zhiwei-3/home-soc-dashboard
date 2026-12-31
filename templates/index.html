@@ -126,54 +126,58 @@
       </article>
     </section>
 
-    <!-- Bottom Row: Devices & Alerts -->
-    <section class="tables-grid" aria-label="Devices and Security Alerts">
-      <article class="panel">
-        <div class="panel-header">
+    <!-- Connected LAN Devices (Full Width for Rich Metadata) -->
+    <section class="panel" aria-label="Connected LAN Devices">
+      <div class="panel-header">
+        <div>
           <h2>Connected LAN Devices</h2>
-          <span class="panel-subtitle" id="deviceCountLabel">0 devices</span>
         </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th>MAC Address</th>
-                <th>Last Seen</th>
-                <th style="text-align:right;">Trust</th>
-              </tr>
-            </thead>
-            <tbody id="devicesTableBody">
-              <tr><td colspan="4" class="empty-state">Loading LAN devices…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </article>
+        <span class="panel-subtitle" id="deviceCountLabel">0 devices · click a row for details</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Device / Hostname</th>
+              <th>IP Address</th>
+              <th>Vendor &amp; Type</th>
+              <th>MAC Address</th>
+              <th>First Seen</th>
+              <th>Last Seen</th>
+              <th style="text-align:right;">Trust</th>
+            </tr>
+          </thead>
+          <tbody id="devicesTableBody">
+            <tr><td colspan="7" class="empty-state">Loading LAN devices…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
-      <article class="panel">
-        <div class="panel-header">
-          <h2>Recent Alerts</h2>
-          <div class="segmented" role="group" aria-label="Filter alerts">
-            <button type="button" id="filterOpenBtn" class="active">Open</button>
-            <button type="button" id="filterAllBtn">All</button>
-          </div>
+    <!-- Recent Alerts -->
+    <section class="panel panel-spaced" aria-label="Security Alerts">
+      <div class="panel-header">
+        <h2>Recent Alerts</h2>
+        <div class="segmented" role="group" aria-label="Filter alerts">
+          <button type="button" id="filterOpenBtn" class="active">Open</button>
+          <button type="button" id="filterAllBtn">All</button>
         </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Severity</th>
-                <th>Rule &amp; Details</th>
-                <th>Time</th>
-                <th style="text-align:right;">Action</th>
-              </tr>
-            </thead>
-            <tbody id="alertsTableBody">
-              <tr><td colspan="4" class="empty-state">Loading alerts…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </article>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Rule &amp; Details</th>
+              <th>Time</th>
+              <th style="text-align:right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="alertsTableBody">
+            <tr><td colspan="4" class="empty-state">Loading alerts…</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <!-- Live Host Socket Feed -->
@@ -234,6 +238,30 @@
     <div class="dialog-actions">
       <button type="button" class="btn" id="copyDigestBtn">Copy</button>
       <button type="button" class="btn" id="closeDigestBtn">Close</button>
+    </div>
+  </dialog>
+
+  <dialog class="digest-dialog" id="deviceDialog" aria-labelledby="deviceDialogTitle">
+    <div class="panel-header">
+      <div>
+        <h2 id="deviceDialogTitle">Device Details</h2>
+        <span class="panel-subtitle mono" id="deviceDialogSubtitle">—</span>
+      </div>
+      <div class="detail-badges">
+        <span class="badge badge-muted" id="deviceDialogStatus">—</span>
+        <span class="badge badge-muted" id="deviceDialogTrustBadge">—</span>
+      </div>
+    </div>
+    <dl class="detail-grid" id="deviceDialogGrid"></dl>
+    <div class="dialog-actions dialog-actions-split">
+      <div class="dialog-btn-group">
+        <button type="button" class="btn" id="copyDeviceIpBtn">Copy IP</button>
+        <button type="button" class="btn" id="copyDeviceMacBtn">Copy MAC</button>
+      </div>
+      <div class="dialog-btn-group">
+        <button type="button" class="btn" id="modalTrustBtn">Trust</button>
+        <button type="button" class="btn" id="closeDeviceBtn">Close</button>
+      </div>
     </div>
   </dialog>
 
@@ -426,34 +454,100 @@
       }
 
       function renderDevices(devices) {
-        el("deviceCountLabel").textContent = `${devices.length} device${devices.length === 1 ? "" : "s"}`;
+        devicesByMac = new Map(devices.map((d) => [d.mac, d]));
+        el("deviceCountLabel").textContent = `${devices.length} device${devices.length === 1 ? "" : "s"} · click a row for details`;
         const body = el("devicesTableBody");
         if (!devices.length) {
-          body.innerHTML = '<tr><td colspan="4" class="empty-state">No LAN devices discovered yet. Run collector.py with ARP enabled.</td></tr>';
+          body.innerHTML = '<tr><td colspan="7" class="empty-state">No LAN devices discovered yet. Run collector.py (or start.bat / start.sh).</td></tr>';
           return;
         }
         body.innerHTML = devices
           .map((d) => {
-            const title = d.hostname ? escapeHtml(d.hostname) : escapeHtml(d.ip || "Unknown host");
-            const sub = d.hostname
-              ? `${escapeHtml(d.ip || "—")}${d.vendor ? " · " + escapeHtml(d.vendor) : ""}`
-              : escapeHtml(d.vendor || (d.online ? "Online" : "Offline"));
+            const hostTitle = d.hostname ? escapeHtml(d.hostname) : "Unknown host";
+            const gwTag = d.is_gateway ? '<span class="inline-tag inline-tag-gw">Gateway</span>' : "";
+            const stateSub = d.online ? "Online" : "Offline";
+            const vendorLabel = d.vendor ? escapeHtml(d.vendor) : "Unrecognized vendor";
+            const typeLabel = escapeHtml(d.device_type || "Unknown");
+            const macTypeTag = d.is_randomized_mac
+              ? '<span class="inline-tag inline-tag-rand">Randomized</span>'
+              : '<span class="inline-tag">Factory</span>';
             const trustBtn = d.trusted
               ? `<button type="button" class="btn btn-sm btn-untrust" data-action="trust" data-mac="${escapeHtml(d.mac)}">Trusted ✓</button>`
               : `<button type="button" class="btn btn-sm btn-trust" data-action="trust" data-mac="${escapeHtml(d.mac)}">Trust</button>`;
             return `
-              <tr>
+              <tr class="device-row" data-mac="${escapeHtml(d.mac)}">
                 <td>
-                  <div class="cell-primary"><span class="status-dot ${d.online ? "online" : ""}"></span>${title}</div>
-                  <div class="cell-secondary">${sub}</div>
+                  <div class="cell-primary"><span class="status-dot ${d.online ? "online" : ""}"></span>${hostTitle}${gwTag}</div>
+                  <div class="cell-secondary">${stateSub}${d.hostname ? "" : " · no reverse DNS"}</div>
                 </td>
-                <td class="mono nowrap">${escapeHtml(d.mac)}</td>
+                <td class="mono nowrap">${escapeHtml(d.ip || "—")}</td>
+                <td>
+                  <div class="cell-primary">${vendorLabel}</div>
+                  <div class="cell-secondary">${typeLabel}</div>
+                </td>
+                <td class="nowrap">
+                  <span class="mono">${escapeHtml(d.mac)}</span>${macTypeTag}
+                </td>
+                <td class="mono nowrap" title="${escapeHtml(d.first_seen)}">${formatRelativeTime(d.first_seen)}</td>
                 <td class="mono nowrap" title="${escapeHtml(d.last_seen)}">${formatRelativeTime(d.last_seen)}</td>
                 <td style="text-align:right;">${trustBtn}</td>
               </tr>
             `;
           })
           .join("");
+
+        if (selectedDeviceMac && el("deviceDialog").open) {
+          const updated = devicesByMac.get(selectedDeviceMac);
+          if (updated) {
+            populateDeviceDialog(updated);
+          }
+        }
+      }
+
+      function populateDeviceDialog(d) {
+        selectedDeviceMac = d.mac;
+        el("deviceDialogTitle").textContent = d.hostname || d.ip || "Unknown Device";
+        el("deviceDialogSubtitle").textContent = `${d.ip || "—"} · ${d.mac}`;
+
+        const statusBadge = el("deviceDialogStatus");
+        statusBadge.className = d.online ? "badge badge-ok" : "badge badge-muted";
+        statusBadge.textContent = d.online ? "Online" : "Offline";
+
+        const trustBadge = el("deviceDialogTrustBadge");
+        trustBadge.className = d.trusted ? "badge badge-ok" : "badge badge-med";
+        trustBadge.textContent = d.trusted ? "Trusted" : "Untrusted";
+
+        const modalTrustBtn = el("modalTrustBtn");
+        modalTrustBtn.textContent = d.trusted ? "Remove Trust" : "Trust Device";
+        modalTrustBtn.className = d.trusted ? "btn btn-untrust" : "btn btn-trust";
+
+        const items = [
+          ["Hostname", d.hostname || "Not resolved (no rDNS/NetBIOS)"],
+          ["IP Address", `<span class="mono">${escapeHtml(d.ip || "—")}</span>`, true],
+          ["MAC Address", `<span class="mono">${escapeHtml(d.mac)}</span>`, true],
+          ["MAC Type", d.mac_type || (d.is_randomized_mac ? "Randomized" : "Factory")],
+          ["Vendor (OUI)", d.vendor || "Unrecognized"],
+          ["Device Type", d.device_type || "Unknown"],
+          ["Role", d.is_gateway ? "Default Gateway / Router" : "LAN Client"],
+          ["First Seen", `<span class="mono">${escapeHtml(d.first_seen || "—")}</span> (${formatRelativeTime(d.first_seen)})`, true],
+          ["Last Seen", `<span class="mono">${escapeHtml(d.last_seen || "—")}</span> (${formatRelativeTime(d.last_seen)})`, true],
+        ];
+        el("deviceDialogGrid").innerHTML = items
+          .map(
+            ([label, value, isHtml]) =>
+              `<div class="detail-item"><dt>${escapeHtml(label)}</dt><dd>${isHtml ? value : escapeHtml(value)}</dd></div>`
+          )
+          .join("");
+      }
+
+      function openDeviceDetails(mac) {
+        const dev = devicesByMac.get(mac);
+        if (!dev) return;
+        populateDeviceDialog(dev);
+        const dialog = el("deviceDialog");
+        if (typeof dialog.showModal === "function") {
+          dialog.showModal();
+        }
       }
 
       function renderAlerts(alerts) {
@@ -610,12 +704,8 @@
         }
       }
 
-      // Event delegation for Trust & Acknowledge buttons
-      el("devicesTableBody").addEventListener("click", async (event) => {
-        const btn = event.target.closest("button[data-action='trust']");
-        if (!btn) return;
-        const mac = btn.getAttribute("data-mac");
-        btn.disabled = true;
+      async function toggleDeviceTrust(mac, triggerBtn) {
+        if (triggerBtn) triggerBtn.disabled = true;
         try {
           const res = await fetch(`/api/devices/${encodeURIComponent(mac)}/trust`, {
             method: "POST",
@@ -630,8 +720,60 @@
           await refreshDashboard();
         } catch {
           showToast("Could not update device trust state.");
-          btn.disabled = false;
+        } finally {
+          if (triggerBtn) triggerBtn.disabled = false;
         }
+      }
+
+      // Event delegation for Trust button & row click (Device Details)
+      el("devicesTableBody").addEventListener("click", (event) => {
+        const btn = event.target.closest("button[data-action='trust']");
+        if (btn) {
+          event.stopPropagation();
+          toggleDeviceTrust(btn.getAttribute("data-mac"), btn);
+          return;
+        }
+        const row = event.target.closest("tr.device-row");
+        if (row) {
+          openDeviceDetails(row.getAttribute("data-mac"));
+        }
+      });
+
+      el("closeDeviceBtn").addEventListener("click", () => {
+        selectedDeviceMac = null;
+        const dialog = el("deviceDialog");
+        if (typeof dialog.close === "function") dialog.close();
+      });
+
+      el("deviceDialog").addEventListener("close", () => {
+        selectedDeviceMac = null;
+      });
+
+      el("copyDeviceIpBtn").addEventListener("click", async () => {
+        const dev = devicesByMac.get(selectedDeviceMac);
+        if (!dev || !dev.ip) return;
+        try {
+          await navigator.clipboard.writeText(dev.ip);
+          showToast(`Copied IP ${dev.ip}`);
+        } catch {
+          showToast("Could not copy IP");
+        }
+      });
+
+      el("copyDeviceMacBtn").addEventListener("click", async () => {
+        const dev = devicesByMac.get(selectedDeviceMac);
+        if (!dev || !dev.mac) return;
+        try {
+          await navigator.clipboard.writeText(dev.mac);
+          showToast(`Copied MAC ${dev.mac}`);
+        } catch {
+          showToast("Could not copy MAC");
+        }
+      });
+
+      el("modalTrustBtn").addEventListener("click", () => {
+        if (!selectedDeviceMac) return;
+        toggleDeviceTrust(selectedDeviceMac, el("modalTrustBtn"));
       });
 
       el("alertsTableBody").addEventListener("click", async (event) => {

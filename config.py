@@ -159,6 +159,7 @@ GATEWAY_IP = (
 # Collector intervals (seconds)
 ARP_SCAN_INTERVAL = int(os.getenv("SOC_ARP_INTERVAL", "60"))
 ARP_TIMEOUT = float(os.getenv("SOC_ARP_TIMEOUT", "2.0"))
+RESOLVE_NAMES = os.getenv("SOC_RESOLVE_NAMES", "1").strip().lower() in {"1", "true", "yes"}
 SOCKET_POLL_INTERVAL = int(os.getenv("SOC_SOCKET_INTERVAL", "10"))
 RETENTION_DAYS = int(os.getenv("SOC_RETENTION_DAYS", "7"))
 RETENTION_CHECK_INTERVAL = int(os.getenv("SOC_RETENTION_INTERVAL", "86400"))

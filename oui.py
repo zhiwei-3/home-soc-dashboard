@@ -76,3 +76,50 @@ def lookup_vendor(mac: str | None, oui_map: dict[str, str] | None = None) -> str
     if is_randomized_mac(norm):
         return "Private / Randomized"
     return ""
+
+
+def infer_device_type(
+    vendor: str | None,
+    hostname: str | None,
+    is_gateway: bool = False,
+) -> str:
+    """Infer a friendly device category from gateway flag, hostname, and vendor."""
+    if is_gateway:
+        return "Router / Gateway"
+
+    host_l = (hostname or "").lower()
+    vendor_l = (vendor or "").lower()
+
+    if any(k in host_l for k in ("router", "gateway", "ap-", "unifi", "deco")):
+        return "Router / AP"
+    if any(k in host_l for k in ("iphone", "ipad", "android", "pixel", "galaxy", "phone")):
+        return "Mobile / Tablet"
+    if any(k in host_l for k in ("tv", "roku", "chromecast", "shield", "bravia", "webos", "appletv")):
+        return "TV / Media"
+    if any(k in host_l for k in ("nas", "synology", "qnap", "raspberry", "pi", "server", "pve")):
+        return "Server / NAS"
+    if any(k in host_l for k in ("printer", "epson", "canon", "hp-", "brother")):
+        return "Printer"
+    if any(k in host_l for k in ("esp", "tuya", "hue", "nest", "echo", "cam", "plug", "bulb", "iot")):
+        return "IoT / Smart Home"
+    if any(k in host_l for k in ("desktop", "laptop", "macbook", "imac", "pc", "workstation", "win-")):
+        return "Computer"
+
+    if any(k in vendor_l for k in ("ubiquiti", "tp-link", "efm networks")):
+        return "Network"
+    if any(k in vendor_l for k in ("espressif", "tuya", "philips hue", "google nest")):
+        return "IoT / Smart Home"
+    if "lg electronics" in vendor_l:
+        return "TV / Media"
+    if any(k in vendor_l for k in ("raspberry pi", "qnap", "super micro")):
+        return "Server / NAS"
+    if any(k in vendor_l for k in ("intel", "dell", "asus", "gigabyte", "asrock", "micro-star", "realtek")):
+        return "Computer"
+    if any(k in vendor_l for k in ("vmware", "virtualbox", "hyper-v", "xen")):
+        return "Virtual Machine"
+    if any(k in vendor_l for k in ("private / randomized",)):
+        return "Mobile / Private MAC"
+    if any(k in vendor_l for k in ("apple", "google", "huawei", "xiaomi", "amazon")):
+        return "Personal / Smart"
+
+    return "Unknown"
